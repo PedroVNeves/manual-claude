@@ -37,11 +37,30 @@ function New-BaseDeTeste {
     return $base
 }
 
-function Add-ContaDeTeste($base, [int]$numero, $email) {
+function Add-ContaDeTeste($base, [int]$numero, $email, $org) {
     $dir = Join-Path $base ".claude-conta$numero"
     New-Item -ItemType Directory -Force $dir | Out-Null
-    if ($email) { Set-Content (Join-Path $dir '.claude.json') "{ `"emailAddress`": `"$email`" }" }
+    if ($email) {
+        $campoOrg = if ($org) { ", `"organizationName`": `"$org`"" } else { '' }
+        Set-Content (Join-Path $dir '.claude.json') "{ `"oauthAccount`": { `"emailAddress`": `"$email`"$campoOrg } }"
+    }
     return $dir
+}
+
+# .claude.json no formato real: o historico de contas (knownAccounts) vem antes do login
+# atual (oauthAccount), em varias linhas e com um objeto dentro do login.
+function Set-LoginComHistorico($arquivo, $loginAtual) {
+    Set-Content $arquivo @(
+        '{'
+        '  "knownAccounts": {'
+        '    "uuid-antigo": {'
+        '      "emailAddress": "antiga@exemplo.com",'
+        '      "organizations": { "org-antiga": "Organizacao Antiga" }'
+        '    }'
+        '  },'
+        "  `"oauthAccount`": $loginAtual"
+        '}'
+    )
 }
 
 # Respostas que o Read-Host simulado devolve, na ordem.
@@ -97,6 +116,38 @@ Describe 'Seletor de contas (PowerShell)' {
         $saida = (claude 6>&1 | Out-String)
         $saida | Should Match '\[1\] \(sem login\) \(principal\)'
         $saida | Should Not Match '\[R\]'
+    }
+
+    It 'mostra o login atual e a organizacao, e nao o historico de contas da pasta' {
+        Set-LoginComHistorico (Join-Path $script:base '.claude.json') (@(
+                '{'
+                '    "accountUuid": "uuid-atual",'
+                '    "emailAddress": "atual@exemplo.com",'
+                '    "ccOnboardingFlags": {},'
+                '    "organizationName": "Equipe \"Exemplo\""'
+                '  }'
+            ) -join "`n")
+        Set-Respostas ''
+        $saida = (claude 6>&1 | Out-String)
+        $saida | Should Match '\[1\] atual@exemplo\.com - Equipe "Exemplo" \(principal\)'
+        $saida | Should Not Match 'antiga@exemplo\.com'
+    }
+
+    It 'mostra "(sem login)" quando a pasta so tem historico de contas' {
+        Set-LoginComHistorico (Join-Path $script:base '.claude.json') 'null'
+        Set-Respostas ''
+        $saida = (claude 6>&1 | Out-String)
+        $saida | Should Match '\[1\] \(sem login\) \(principal\)'
+        $saida | Should Not Match 'antiga@exemplo\.com'
+    }
+
+    It 'mostra a organizacao da conta extra no menu e na confirmacao de remocao' {
+        $dir = Add-ContaDeTeste $script:base 2 'segunda@exemplo.com' 'Outra Equipe'
+        Set-Respostas 'r', '2', 'nao', ''
+        $saida = (claude 6>&1 | Out-String)
+        $saida | Should Match '\[2\] segunda@exemplo\.com - Outra Equipe'
+        $saida | Should Match 'conversas de: segunda@exemplo\.com - Outra Equipe'
+        Test-Path $dir | Should Be $true
     }
 
     It 'Enter abre a conta principal, sem CLAUDE_CONFIG_DIR' {

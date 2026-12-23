@@ -131,11 +131,14 @@ instalado, digitar `claude` no terminal mostra as contas e pergunta qual usar:
 ```
 Escolha uma conta do Claude:
  [1] voce@exemplo.com (principal)
- [2] trabalho@exemplo.com
+ [2] voce@exemplo.com - Minha Empresa
  [N] Adicionar outra conta
  [R] Remover uma conta
 Conta (Enter = 1):
 ```
+
+Cada linha mostra o e-mail com que a pasta está logada agora e, quando a conta pertence
+a uma organização, o nome dela.
 
 ### Instalar
 

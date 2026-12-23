@@ -57,9 +57,29 @@ FALSO
     . "$SELETOR"
 }
 
-nova_conta() { # numero [email]
+nova_conta() { # numero [email] [organizacao]
+    local org=''
     mkdir -p "$BASE/.claude-conta$1"
-    if [ -n "${2:-}" ]; then printf '{ "emailAddress": "%s" }\n' "$2" > "$BASE/.claude-conta$1/.claude.json"; fi
+    if [ -n "${3:-}" ]; then org=", \"organizationName\": \"$3\""; fi
+    if [ -n "${2:-}" ]; then
+        printf '{ "oauthAccount": { "emailAddress": "%s"%s } }\n' "$2" "$org" > "$BASE/.claude-conta$1/.claude.json"
+    fi
+}
+
+# .claude.json no formato real: o historico de contas (knownAccounts) vem antes do login
+# atual (oauthAccount), em varias linhas. $1 = arquivo, $2 = valor de oauthAccount.
+login_com_historico() {
+    cat > "$1" <<JSON
+{
+  "knownAccounts": {
+    "uuid-antigo": {
+      "emailAddress": "antiga@exemplo.com",
+      "organizations": { "org-antiga": "Organizacao Antiga" }
+    }
+  },
+  "oauthAccount": $2
+}
+JSON
 }
 
 respostas() { printf '%s\n' "$@" > "$CLAUDE_CONTAS_TTY"; }
@@ -95,6 +115,36 @@ t_sem_login() {
     local saida; saida="$(claude 2>&1)"
     contem "$saida" '[1] (sem login) (principal)'
     nao_contem "$saida" '[R]'
+}
+
+t_login_atual() {
+    login_com_historico "$BASE/.claude.json" '{
+    "accountUuid": "uuid-atual",
+    "emailAddress": "atual@exemplo.com",
+    "ccOnboardingFlags": {},
+    "organizationName": "Equipe \"Exemplo\""
+  }'
+    respostas ''
+    local saida; saida="$(claude 2>&1)"
+    contem "$saida" '[1] atual@exemplo.com - Equipe "Exemplo" (principal)'
+    nao_contem "$saida" 'antiga@exemplo.com'
+}
+
+t_so_historico() {
+    login_com_historico "$BASE/.claude.json" 'null'
+    respostas ''
+    local saida; saida="$(claude 2>&1)"
+    contem "$saida" '[1] (sem login) (principal)'
+    nao_contem "$saida" 'antiga@exemplo.com'
+}
+
+t_organizacao_conta_extra() {
+    nova_conta 2 segunda@exemplo.com 'Outra Equipe'
+    respostas r 2 nao ''
+    local saida; saida="$(claude 2>&1)"
+    contem "$saida" '[2] segunda@exemplo.com - Outra Equipe'
+    contem "$saida" 'conversas de: segunda@exemplo.com - Outra Equipe'
+    existe "$BASE/.claude-conta2"
 }
 
 t_enter_principal() {
@@ -272,6 +322,9 @@ t_zsh() {
 printf 'Seletor de contas (bash)\n'
 teste 'lista as contas pelo e-mail e marca a principal' t_lista
 teste 'mostra "(sem login)" e nao oferece remover com uma conta so' t_sem_login
+teste 'mostra o login atual e a organizacao, e nao o historico de contas' t_login_atual
+teste 'mostra "(sem login)" quando a pasta so tem historico de contas' t_so_historico
+teste 'mostra a organizacao da conta extra no menu e na remocao' t_organizacao_conta_extra
 teste 'Enter abre a conta principal, sem CLAUDE_CONFIG_DIR' t_enter_principal
 teste 'escolher uma conta extra abre o Claude na pasta dela' t_conta_extra
 teste 'a conta extra compartilha commands, agents e plugins por link' t_compartilha

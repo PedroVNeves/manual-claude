@@ -19,11 +19,51 @@ function Get-ClaudeContasBase {
     return $HOME
 }
 
-function Get-ClaudeContaEmail($dir) {
+# Devolve o texto do objeto "oauthAccount" (o login atual) de um .claude.json, ou $null.
+# O arquivo tambem tem "knownAccounts", um historico das contas que ja logaram na pasta,
+# com os mesmos campos; por isso a leitura fica restrita a esse objeto.
+# Nao usa ConvertFrom-Json no arquivo inteiro: o .claude.json real tem chaves que so
+# diferem na caixa (caminhos de projeto), e o PowerShell 5.1 recusa esse JSON.
+function Get-ClaudeContaLogin($texto) {
+    $m = [regex]::Match($texto, '"oauthAccount"\s*:\s*\{')
+    if (-not $m.Success) { return $null }
+    $inicio = $m.Index + $m.Length - 1
+    $nivel = 0
+    $emTexto = $false
+    for ($i = $inicio; $i -lt $texto.Length; $i++) {
+        $c = $texto[$i]
+        if ($emTexto) {
+            if ($c -eq '\') { $i++ } elseif ($c -eq '"') { $emTexto = $false }
+        }
+        elseif ($c -eq '"') { $emTexto = $true }
+        elseif ($c -eq '{') { $nivel++ }
+        elseif ($c -eq '}') {
+            $nivel--
+            if ($nivel -eq 0) { return $texto.Substring($inicio, $i - $inicio + 1) }
+        }
+    }
+    return $null
+}
+
+# Valor de um campo de texto dentro do objeto de login ('' se nao existir).
+function Get-ClaudeContaCampo($login, $campo) {
+    $m = [regex]::Match($login, '"' + [regex]::Escape($campo) + '"\s*:\s*"((?:[^"\\]|\\.)*)"')
+    if (-not $m.Success) { return '' }
+    $bruto = $m.Groups[1].Value
+    try { return ('{"v":"' + $bruto + '"}' | ConvertFrom-Json).v } catch { return $bruto }
+}
+
+# Rotulo da conta no menu: "email - Organizacao" do login atual, ou so o e-mail.
+function Get-ClaudeContaRotulo($dir) {
     $arquivo = if ($dir) { Join-Path $dir '.claude.json' } else { Join-Path (Get-ClaudeContasBase) '.claude.json' }
     if (Test-Path $arquivo) {
-        $m = [regex]::Match([IO.File]::ReadAllText($arquivo), '"emailAddress"\s*:\s*"([^"]+)"')
-        if ($m.Success) { return $m.Groups[1].Value }
+        $login = Get-ClaudeContaLogin ([IO.File]::ReadAllText($arquivo))
+        if ($login) {
+            $email = Get-ClaudeContaCampo $login 'emailAddress'
+            $org = Get-ClaudeContaCampo $login 'organizationName'
+            if ($email -and $org) { return "$email - $org" }
+            if ($email) { return $email }
+        }
     }
     return '(sem login)'
 }
@@ -60,14 +100,14 @@ function Remove-ClaudePasta($pasta) {
 }
 
 function Get-ClaudeContas {
-    $contas = @([pscustomobject]@{ Dir = $null; Num = 1; Email = (Get-ClaudeContaEmail $null) })
+    $contas = @([pscustomobject]@{ Dir = $null; Num = 1; Email = (Get-ClaudeContaRotulo $null) })
     $pastas = @(Get-ChildItem (Get-ClaudeContasBase) -Directory -Force -Filter '.claude-conta*' |
         Sort-Object { [int]('0' + ($_.Name -replace '\D', '')) })
     foreach ($p in $pastas) {
         $contas += [pscustomobject]@{
             Dir   = $p.FullName
             Num   = [int]('0' + ($p.Name -replace '\D', ''))
-            Email = (Get-ClaudeContaEmail $p.FullName)
+            Email = (Get-ClaudeContaRotulo $p.FullName)
         }
     }
     return $contas

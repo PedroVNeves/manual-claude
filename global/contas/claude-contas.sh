@@ -32,15 +32,69 @@ _claude_contas_windows() {
     esac
 }
 
+# Rotulo da conta no menu: "email - Organizacao" do login atual, ou so o e-mail.
 # $1 = pasta da conta (vazio = conta principal)
-_claude_contas_email() {
-    local arquivo email
+# Le so o objeto "oauthAccount" (o login atual) do .claude.json. O arquivo tambem tem
+# "knownAccounts", um historico das contas que ja logaram na pasta, com os mesmos
+# campos; por isso nao basta pegar o primeiro "emailAddress" do arquivo.
+_claude_contas_rotulo() {
+    local arquivo rotulo
     if [ -n "$1" ]; then arquivo="$1/.claude.json"; else arquivo="$(_claude_contas_base)/.claude.json"; fi
-    email=''
+    rotulo=''
     if [ -f "$arquivo" ]; then
-        email=$(sed -n 's/.*"emailAddress"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$arquivo" | head -n 1)
+        rotulo=$(awk '
+            # Valor de um campo de texto dentro do objeto de login ("" se nao existir).
+            function campo(nome,    resto, total, i, c, v) {
+                if (!match(login, "\"" nome "\"[ \t\r\n]*:[ \t\r\n]*\"")) return ""
+                resto = substr(login, RSTART + RLENGTH)
+                total = length(resto)
+                v = ""
+                for (i = 1; i <= total; i++) {
+                    c = substr(resto, i, 1)
+                    if (c == "\\") { i++; v = v substr(resto, i, 1); continue }
+                    if (c == "\"") break
+                    v = v c
+                }
+                return v
+            }
+            {
+                linha = $0
+                if (!achou) {
+                    if (!match(linha, /"oauthAccount"[ \t]*:/)) next
+                    achou = 1
+                    linha = substr(linha, RSTART + RLENGTH)
+                }
+                total = length(linha)
+                for (i = 1; i <= total; i++) {
+                    c = substr(linha, i, 1)
+                    if (nivel == 0) {
+                        # Antes da chave de abertura so pode haver espaco; outro valor
+                        # (por exemplo null) quer dizer que nao ha login.
+                        if (c == "{") { nivel = 1; login = "{" }
+                        else if (c != " " && c != "\t" && c != "\r") exit
+                        continue
+                    }
+                    login = login c
+                    if (texto) {
+                        if (c == "\\") { i++; login = login substr(linha, i, 1) }
+                        else if (c == "\"") texto = 0
+                    }
+                    else if (c == "\"") texto = 1
+                    else if (c == "{") nivel++
+                    else if (c == "}") { nivel--; if (nivel == 0) { completo = 1; exit } }
+                }
+                if (nivel > 0) login = login "\n"
+            }
+            END {
+                if (!completo) exit
+                email = campo("emailAddress")
+                if (email == "") exit
+                org = campo("organizationName")
+                if (org == "") print email; else print email " - " org
+            }
+        ' "$arquivo")
     fi
-    printf '%s' "${email:-(sem login)}"
+    printf '%s' "${rotulo:-(sem login)}"
 }
 
 # Lista as contas extras, uma por linha, como "numero<TAB>pasta", em ordem numerica.
@@ -100,7 +154,7 @@ _claude_contas_remover() {
 }
 
 claude() {
-    local base tty lista total r q c dir num d i maior alvo email
+    local base tty lista total r q c dir num d i maior alvo rotulo
     base="$(_claude_contas_base)"
     # O menu le do terminal, e nao da entrada padrao, para nao consumir o que vem por
     # pipe e deve chegar ao Claude. CLAUDE_CONTAS_TTY existe para os testes.
@@ -114,12 +168,12 @@ claude() {
             if [ -n "$lista" ]; then total=$(( $(printf '%s\n' "$lista" | wc -l) + 1 )); fi
 
             printf 'Escolha uma conta do Claude:\n' >&2
-            printf ' [1] %s (principal)\n' "$(_claude_contas_email '')" >&2
+            printf ' [1] %s (principal)\n' "$(_claude_contas_rotulo '')" >&2
             i=1
             while IFS='	' read -r num d; do
                 [ -n "$d" ] || continue
                 i=$((i + 1))
-                printf ' [%s] %s\n' "$i" "$(_claude_contas_email "$d")" >&2
+                printf ' [%s] %s\n' "$i" "$(_claude_contas_rotulo "$d")" >&2
             done <<EOF
 $lista
 EOF
@@ -151,8 +205,8 @@ EOF
                             q=$((10#$q))
                             if [ "$q" -ge 2 ] && [ "$q" -le "$total" ]; then
                                 alvo=$(printf '%s\n' "$lista" | sed -n "$((q - 1))p" | cut -f2-)
-                                email="$(_claude_contas_email "$alvo")"
-                                printf 'Isso apaga o login e o historico de conversas de: %s\n' "$email" >&2
+                                rotulo="$(_claude_contas_rotulo "$alvo")"
+                                printf 'Isso apaga o login e o historico de conversas de: %s\n' "$rotulo" >&2
                                 printf 'Pasta: %s\n' "$alvo" >&2
                                 printf 'Digite REMOVER para confirmar: ' >&2
                                 IFS= read -r c <&3 || { printf '\nSem resposta. Nada foi aberto.\n' >&2; return 1; }
